@@ -19,7 +19,11 @@ import type {
   CodexSessionImportRequest,
   CodexSessionImportResult,
   CheckMixedChannelRequest,
-  CheckMixedChannelResponse
+  CheckMixedChannelResponse,
+  ClaudeFingerprintProfile,
+  ClaudeFingerprintResponse,
+  ClaudeFingerprintGenerateResponse,
+  ClaudeFingerprintBatchGenerateResponse
 } from '@/types'
 
 /**
@@ -153,6 +157,46 @@ export async function checkMixedChannelRisk(
   payload: CheckMixedChannelRequest
 ): Promise<CheckMixedChannelResponse> {
   const { data } = await apiClient.post<CheckMixedChannelResponse>('/admin/accounts/check-mixed-channel', payload)
+  return data
+}
+
+export async function getClaudeFingerprint(id: number): Promise<ClaudeFingerprintResponse> {
+  const { data } = await apiClient.get<ClaudeFingerprintResponse>(`/admin/accounts/${id}/fingerprint`)
+  return data
+}
+
+export async function generateClaudeFingerprint(
+  id: number,
+  regenerate = false,
+  platforms?: string[]
+): Promise<ClaudeFingerprintGenerateResponse> {
+  const { data } = await apiClient.post<ClaudeFingerprintGenerateResponse>(
+    `/admin/accounts/${id}/fingerprint/generate`,
+    { regenerate, platforms }
+  )
+  return data
+}
+
+export async function updateClaudeFingerprint(
+  id: number,
+  profile: ClaudeFingerprintProfile
+): Promise<{ profile: ClaudeFingerprintProfile }> {
+  const { data } = await apiClient.patch<{ profile: ClaudeFingerprintProfile }>(
+    `/admin/accounts/${id}/fingerprint`,
+    profile
+  )
+  return data
+}
+
+export async function batchGenerateClaudeFingerprints(payload: {
+  account_ids: number[]
+  regenerate?: boolean
+  platforms?: string[]
+}): Promise<ClaudeFingerprintBatchGenerateResponse> {
+  const { data } = await apiClient.post<ClaudeFingerprintBatchGenerateResponse>(
+    '/admin/accounts/fingerprints/batch-generate',
+    payload
+  )
   return data
 }
 
@@ -712,6 +756,10 @@ export const accountsAPI = {
   create,
   update,
   checkMixedChannelRisk,
+  getClaudeFingerprint,
+  generateClaudeFingerprint,
+  updateClaudeFingerprint,
+  batchGenerateClaudeFingerprints,
   delete: deleteAccount,
   toggleStatus,
   testAccount,

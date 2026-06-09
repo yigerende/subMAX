@@ -136,3 +136,13 @@ docs/*
 frontend/coverage/
 aicodex
 output/
+
+# ===================
+# 本地运行脚本 / 运行时产物（持续更新时不上传）
+# ===================
+.run/
+logs/
+backend/local.*
+frontend/local.*
+backend/run-sub2api*
+frontend/run-sub2api*

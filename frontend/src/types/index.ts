@@ -817,6 +817,56 @@ export interface TempUnschedulableStatus {
   state?: TempUnschedulableState
 }
 
+export interface ClaudeFingerprintPromptEnv {
+  platform: string
+  shell: string
+  os_version: string
+  working_dir: string
+}
+
+export interface ClaudeFingerprintProcess {
+  constrained_memory: number
+  rss_range: number[]
+  heap_total_range: number[]
+  heap_used_range: number[]
+}
+
+export interface ClaudeFingerprintProfile {
+  version: string
+  device_id: string
+  email: string
+  env: Record<string, unknown>
+  prompt_env: ClaudeFingerprintPromptEnv
+  process: ClaudeFingerprintProcess
+  headers: Record<string, string>
+  created_at: string
+  updated_at: string
+}
+
+export interface ClaudeFingerprintResponse {
+  exists: boolean
+  profile: ClaudeFingerprintProfile | null
+}
+
+export interface ClaudeFingerprintGenerateResponse {
+  created: boolean
+  profile: ClaudeFingerprintProfile
+}
+
+export interface ClaudeFingerprintBatchGenerateResponse {
+  total: number
+  success: number
+  failed: number
+  skipped: number
+  results: Array<{
+    account_id: number
+    success: boolean
+    skipped?: boolean
+    reason?: string
+    error?: string
+  }>
+}
+
 export interface Account {
   id: number
   name: string
@@ -833,6 +883,7 @@ export interface Account {
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
+    claude_fingerprint_profile?: ClaudeFingerprintProfile
   } & Record<string, unknown>)
   proxy_id: number | null
   proxy_fallback_origin_id?: number | null

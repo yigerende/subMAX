@@ -517,6 +517,23 @@ func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]stri
 				"gemini-3.1-pro-high",
 				"gemini-3.1-pro-low",
 			})
+		} else if a.Platform == domain.PlatformWindsurf {
+			ensureAntigravityDefaultPassthroughs(result, []string{
+				"claude-sonnet-4.6",
+				"claude-sonnet-4.6-thinking",
+				"claude-opus-4.6",
+				"claude-opus-4.6-thinking",
+				"claude-opus-4-7-medium",
+				"claude-opus-4-7-medium-thinking",
+				"gpt-5.4-medium",
+				"gpt-5.5",
+				"gemini-2.5-pro",
+				"gemini-2.5-flash",
+				"swe-1.5",
+				"swe-1.5-fast",
+				"swe-1.6",
+				"swe-1.6-fast",
+			})
 		}
 		return result
 	}
@@ -741,6 +758,9 @@ func (a *Account) GetBaseURL() string {
 	if a.Platform == PlatformAntigravity {
 		return strings.TrimRight(baseURL, "/") + "/antigravity"
 	}
+	if a.Platform == PlatformWindsurf {
+		return strings.TrimRight(baseURL, "/")
+	}
 	return baseURL
 }
 
@@ -753,6 +773,9 @@ func (a *Account) GetGeminiBaseURL(defaultBaseURL string) string {
 	}
 	if a.Platform == PlatformAntigravity && a.Type == AccountTypeAPIKey {
 		return strings.TrimRight(baseURL, "/") + "/antigravity"
+	}
+	if a.Platform == PlatformWindsurf && a.Type == AccountTypeAPIKey {
+		return strings.TrimRight(baseURL, "/")
 	}
 	return baseURL
 }

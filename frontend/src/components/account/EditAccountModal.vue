@@ -1759,6 +1759,127 @@
         </div>
       </div>
 
+      <div
+        v-if="supportsClaudeFingerprint"
+        class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <label class="input-label mb-0">Claude 指纹</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              为当前 Claude 账号保存一套固定的 cc-gateway identity profile。
+            </p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="btn btn-secondary text-sm"
+              :disabled="claudeFingerprintLoading"
+              @click="loadClaudeFingerprint"
+            >
+              <Icon name="refresh" size="sm" class="mr-1.5" />
+              刷新
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary text-sm"
+              :disabled="claudeFingerprintSaving"
+              @click="generateClaudeFingerprint(false)"
+            >
+              生成
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary text-sm"
+              :disabled="claudeFingerprintSaving || !claudeFingerprint"
+              @click="generateClaudeFingerprint(true)"
+            >
+              重新生成
+            </button>
+          </div>
+        </div>
+
+        <!-- 平台选择：在选中的平台范围内随机生成（默认 Windows，与 TLS 模板对齐） -->
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <span class="text-gray-500 dark:text-gray-400">生成平台</span>
+          <label v-for="opt in claudeFingerprintPlatformOptions" :key="opt.value"
+            class="inline-flex cursor-pointer items-center gap-1.5 text-gray-700 dark:text-gray-300">
+            <input type="checkbox" :value="opt.value" v-model="claudeFingerprintPlatforms" class="rounded" />
+            {{ opt.label }}
+          </label>
+          <span class="text-gray-400">（在勾选的平台中随机；建议与 TLS 模板平台一致）</span>
+        </div>
+
+        <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm dark:border-dark-600 dark:bg-dark-700">
+          <div v-if="claudeFingerprintLoading" class="text-gray-500 dark:text-gray-400">加载中...</div>
+          <div v-else-if="claudeFingerprint" class="grid gap-2 text-xs text-gray-600 dark:text-gray-300 sm:grid-cols-2">
+            <div>
+              <span class="text-gray-400">设备 ID</span>
+              <div class="mt-0.5 truncate font-mono text-gray-900 dark:text-white" :title="claudeFingerprint.device_id">
+                {{ claudeFingerprint.device_id }}
+              </div>
+            </div>
+            <div>
+              <span class="text-gray-400">平台</span>
+              <div class="mt-0.5 font-medium text-gray-900 dark:text-white">
+                {{ claudeFingerprint.env?.platform || '-' }} / {{ claudeFingerprint.env?.arch || '-' }}
+              </div>
+            </div>
+            <div>
+              <span class="text-gray-400">Claude Code</span>
+              <div class="mt-0.5 font-medium text-gray-900 dark:text-white">
+                {{ claudeFingerprint.env?.version || '-' }}
+              </div>
+            </div>
+            <div>
+              <span class="text-gray-400">更新时间</span>
+              <div class="mt-0.5 font-medium text-gray-900 dark:text-white">
+                {{ claudeFingerprint.updated_at ? formatDateTime(new Date(claudeFingerprint.updated_at)) : '-' }}
+              </div>
+            </div>
+          </div>
+          <div v-else class="text-gray-500 dark:text-gray-400">
+            当前账号还没有生成 Claude 指纹。
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="btn btn-secondary text-sm"
+            :disabled="!claudeFingerprint"
+            @click="claudeFingerprintJsonOpen = !claudeFingerprintJsonOpen"
+          >
+            {{ claudeFingerprintJsonOpen ? '收起 JSON' : '查看 JSON' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary text-sm"
+            :disabled="!claudeFingerprint"
+            @click="copyClaudeFingerprintJson"
+          >
+            复制 JSON
+          </button>
+          <button
+            v-if="claudeFingerprintJsonOpen"
+            type="button"
+            class="btn btn-primary text-sm"
+            :disabled="claudeFingerprintSaving"
+            @click="saveClaudeFingerprintJson"
+          >
+            保存 JSON
+          </button>
+        </div>
+
+        <textarea
+          v-if="claudeFingerprintJsonOpen"
+          v-model="claudeFingerprintJson"
+          rows="12"
+          class="input font-mono text-xs"
+          spellcheck="false"
+        />
+      </div>
+
       <div>
         <div class="flex items-center justify-between">
           <div>
@@ -2387,7 +2508,8 @@ import type {
   CheckMixedChannelResponse,
   OpenAICompactMode,
   OpenAIResponsesMode,
-  OpenAIEndpointCapability
+  OpenAIEndpointCapability,
+  ClaudeFingerprintProfile
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -2536,6 +2658,100 @@ const antigravityWhitelistModels = ref<string[]>([])
 const antigravityModelMappings = ref<ModelMapping[]>([])
 const isSyncingAntigravityUpstream = ref(false)
 const tempUnschedEnabled = ref(false)
+const CLAUDE_FINGERPRINT_KEY = 'claude_fingerprint_profile'
+const claudeFingerprint = ref<ClaudeFingerprintProfile | null>(null)
+const claudeFingerprintJson = ref('')
+const claudeFingerprintJsonOpen = ref(false)
+const claudeFingerprintLoading = ref(false)
+const claudeFingerprintSaving = ref(false)
+const supportsClaudeFingerprint = computed(() => {
+  if (props.account?.platform !== 'anthropic') return false
+  return ['oauth', 'setup-token', 'apikey', 'upstream'].includes(props.account.type)
+})
+
+function setClaudeFingerprintProfile(profile: ClaudeFingerprintProfile | null) {
+  claudeFingerprint.value = profile
+  claudeFingerprintJson.value = profile ? JSON.stringify(profile, null, 2) : ''
+}
+
+function emitClaudeFingerprintUpdated(profile: ClaudeFingerprintProfile) {
+  if (!props.account) return
+  emit('updated', {
+    ...props.account,
+    extra: {
+      ...(props.account.extra || {}),
+      [CLAUDE_FINGERPRINT_KEY]: profile
+    }
+  })
+}
+
+async function loadClaudeFingerprint() {
+  if (!props.account?.id || !supportsClaudeFingerprint.value) {
+    setClaudeFingerprintProfile(null)
+    return
+  }
+  claudeFingerprintLoading.value = true
+  try {
+    const result = await adminAPI.accounts.getClaudeFingerprint(props.account.id)
+    setClaudeFingerprintProfile(result.profile || null)
+  } catch (error: any) {
+    appStore.showError(error.message || '加载 Claude 指纹失败')
+  } finally {
+    claudeFingerprintLoading.value = false
+  }
+}
+
+async function generateClaudeFingerprint(regenerate: boolean) {
+  if (!props.account?.id) return
+  if (claudeFingerprintPlatforms.value.length === 0) {
+    appStore.showError('请至少选择一个生成平台')
+    return
+  }
+  if (regenerate && !confirm('确定重新生成这个账号的 Claude 指纹？旧设备 ID 会被替换。')) return
+  claudeFingerprintSaving.value = true
+  try {
+    const result = await adminAPI.accounts.generateClaudeFingerprint(props.account.id, regenerate, claudeFingerprintPlatforms.value)
+    setClaudeFingerprintProfile(result.profile)
+    emitClaudeFingerprintUpdated(result.profile)
+    appStore.showSuccess(regenerate ? 'Claude 指纹已重新生成' : 'Claude 指纹已生成')
+  } catch (error: any) {
+    appStore.showError(error.message || '生成 Claude 指纹失败')
+  } finally {
+    claudeFingerprintSaving.value = false
+  }
+}
+
+async function copyClaudeFingerprintJson() {
+  if (!claudeFingerprintJson.value) return
+  try {
+    await navigator.clipboard.writeText(claudeFingerprintJson.value)
+    appStore.showSuccess('已复制 Claude 指纹 JSON')
+  } catch {
+    appStore.showError('复制失败')
+  }
+}
+
+async function saveClaudeFingerprintJson() {
+  if (!props.account?.id) return
+  let profile: ClaudeFingerprintProfile
+  try {
+    profile = JSON.parse(claudeFingerprintJson.value) as ClaudeFingerprintProfile
+  } catch {
+    appStore.showError('JSON 格式不正确')
+    return
+  }
+  claudeFingerprintSaving.value = true
+  try {
+    const result = await adminAPI.accounts.updateClaudeFingerprint(props.account.id, profile)
+    setClaudeFingerprintProfile(result.profile)
+    emitClaudeFingerprintUpdated(result.profile)
+    appStore.showSuccess('Claude 指纹已保存')
+  } catch (error: any) {
+    appStore.showError(error.message || '保存 Claude 指纹失败')
+  } finally {
+    claudeFingerprintSaving.value = false
+  }
+}
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-model-mapping')
 const getOpenAICompactModelMappingKey = createStableObjectKeyResolver<ModelMapping>('edit-openai-compact-model-mapping')
@@ -2571,6 +2787,14 @@ const tlsFingerprintEnabled = ref(false)
 const tlsFingerprintProfileId = ref<number | null>(null)
 const tlsFingerprintProfiles = ref<{ id: number; name: string }[]>([])
 const sessionIdMaskingEnabled = ref(false)
+
+// Claude 指纹生成平台（默认 Windows，与常见 TLS 模板对齐）
+const claudeFingerprintPlatformOptions = [
+  { value: 'win32', label: 'Windows' },
+  { value: 'darwin', label: 'macOS' },
+  { value: 'linux', label: 'Linux' },
+]
+const claudeFingerprintPlatforms = ref<string[]>(['win32'])
 const cacheTTLOverrideEnabled = ref(false)
 const cacheTTLOverrideTarget = ref<string>('5m')
 const customBaseUrlEnabled = ref(false)
@@ -2913,6 +3137,8 @@ const buildModelRestrictionMapping = () =>
 
 const syncFormFromAccount = (newAccount: Account | null) => {
   if (!newAccount) {
+    setClaudeFingerprintProfile(null)
+    claudeFingerprintJsonOpen.value = false
     return
   }
   antigravityMixedChannelConfirmed.value = false
@@ -3086,6 +3312,15 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load quota control settings (Anthropic OAuth/SetupToken only)
   loadQuotaControlSettings(newAccount)
+
+  if (newAccount.platform === 'anthropic') {
+    const profile = (extra?.[CLAUDE_FINGERPRINT_KEY] || null) as ClaudeFingerprintProfile | null
+    setClaudeFingerprintProfile(profile)
+    void loadClaudeFingerprint()
+  } else {
+    setClaudeFingerprintProfile(null)
+    claudeFingerprintJsonOpen.value = false
+  }
 
   loadTempUnschedRules(credentials)
 

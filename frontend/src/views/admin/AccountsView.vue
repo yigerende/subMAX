@@ -131,6 +131,18 @@
                       </span>
                       <span class="flex-1 text-left">{{ t('admin.tlsFingerprintProfiles.title') }}</span>
                     </button>
+                    <button class="account-tools-menu-item" @click="handleBatchGenerateClaudeFingerprints">
+                      <span class="account-tools-menu-icon bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300">
+                        <Icon name="lock" size="sm" />
+                      </span>
+                      <span class="flex-1 text-left">批量生成 Claude 指纹</span>
+                      <span
+                        v-if="selIds.length"
+                        class="rounded-full bg-primary-100 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+                      >
+                        {{ t('admin.accounts.selectedCount', { count: selIds.length }) }}
+                      </span>
+                    </button>
 
                     <div class="my-2 border-t border-gray-100 dark:border-gray-700"></div>
                     <div class="px-2 py-2">
@@ -247,6 +259,17 @@
               >
                 <span :class="['h-1.5 w-1.5 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
                 <span>{{ getOpenAICompactMeta(row)?.label }}</span>
+              </div>
+              <div
+                v-if="row.platform === 'anthropic'"
+                :class="[
+                  'inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4',
+                  hasClaudeFingerprint(row) ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-600 dark:text-amber-300'
+                ]"
+                :title="hasClaudeFingerprint(row) ? getClaudeFingerprintTitle(row) : '未生成 Claude 指纹'"
+              >
+                <span :class="['h-1.5 w-1.5 rounded-full', hasClaudeFingerprint(row) ? 'bg-emerald-500' : 'bg-amber-500']" />
+                <span>{{ hasClaudeFingerprint(row) ? '指纹已绑定' : '未生成指纹' }}</span>
               </div>
             </div>
           </template>
@@ -1121,6 +1144,20 @@ function getOpenAICompactTitle(row: any): string {
   return `${label} | ${t('admin.accounts.openai.compactLastChecked')}: ${formatDateTime(new Date(checkedAt))}`
 }
 
+function hasClaudeFingerprint(row: Account): boolean {
+  return row.platform === 'anthropic' && !!(row.extra as Record<string, unknown> | undefined)?.claude_fingerprint_profile
+}
+
+function getClaudeFingerprintTitle(row: Account): string {
+  const profile = (row.extra as Record<string, any> | undefined)?.claude_fingerprint_profile
+  const deviceID = typeof profile?.device_id === 'string' ? profile.device_id : ''
+  const platform = typeof profile?.env?.platform === 'string' ? profile.env.platform : ''
+  const arch = typeof profile?.env?.arch === 'string' ? profile.env.arch : ''
+  const version = typeof profile?.env?.version === 'string' ? profile.env.version : ''
+  const shortID = deviceID ? `${deviceID.slice(0, 10)}...${deviceID.slice(-6)}` : '-'
+  return `Claude 指纹: ${shortID} ${platform}/${arch} ${version}`.trim()
+}
+
 function getAntigravityTierClass(row: any): string {
   const tier = getAntigravityTierFromRow(row)
   switch (tier) {
@@ -1258,6 +1295,43 @@ const handleBulkRefreshToken = async () => {
   } catch (error) {
     console.error('Failed to bulk refresh token:', error)
     appStore.showError(String(error))
+  }
+}
+const handleBatchGenerateClaudeFingerprints = async () => {
+  showAccountToolsDropdown.value = false
+  const hasSelection = selIds.value.length > 0
+  // 选了账号 → 对选中的；没选 → 默认只补缺失指纹的 anthropic 账号
+  const regenerate = hasSelection
+    ? confirm('已选中账号：点“确定”覆盖重新生成它们的指纹；点“取消”仅为其中缺失指纹的生成。')
+    : false
+  const targetIds = hasSelection
+    ? [...selIds.value]
+    : accounts.value
+        .filter((account) => account.platform === 'anthropic' && !hasClaudeFingerprint(account))
+        .map((account) => account.id)
+  if (targetIds.length === 0) {
+    appStore.showInfo('没有需要生成 Claude 指纹的账号')
+    return
+  }
+  const tip = regenerate
+    ? `将为 ${targetIds.length} 个账号【覆盖重新生成】Windows 指纹。继续？`
+    : `将为 ${targetIds.length} 个账号生成缺失的 Windows 指纹，已存在的不会覆盖。继续？`
+  if (!confirm(tip)) return
+  try {
+    const result = await adminAPI.accounts.batchGenerateClaudeFingerprints({
+      account_ids: targetIds,
+      regenerate,
+      platforms: ['win32']
+    })
+    if (result.failed > 0) {
+      appStore.showError(`Claude 指纹批量生成部分完成：成功 ${result.success}，跳过 ${result.skipped}，失败 ${result.failed}`)
+    } else {
+      appStore.showSuccess(`Claude 指纹批量生成完成：成功 ${result.success}，跳过 ${result.skipped}`)
+    }
+    clearSelection()
+    reload()
+  } catch (error: any) {
+    appStore.showError(error.message || '批量生成 Claude 指纹失败')
   }
 }
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {

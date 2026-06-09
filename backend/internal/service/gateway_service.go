@@ -3931,7 +3931,7 @@ const (
 
 func (s *GatewayService) shouldRetryUpstreamError(account *Account, statusCode int) bool {
 	// OAuth/Setup Token 账号：仅 403 重试
-	if account.IsOAuth() {
+	if shouldUseClaudeRequestFingerprint(account) {
 		return statusCode == 403
 	}
 
@@ -4576,8 +4576,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 未重写时（haiku / 已含 CC 前缀）剥离客户端 cache_control，与原有行为一致。
 		// 两种情况下 enforceCacheControlLimit 都会兜底处理上限。
 		normalizeOpts := claudeOAuthNormalizeOptions{stripSystemCacheControl: !systemRewritten}
-		if s.identityService != nil {
-			fp, err := s.identityService.GetOrCreateFingerprint(ctx, account.ID, c.Request.Header)
+		{
+			fp, err := s.resolveClaudeRequestFingerprint(ctx, account, c.Request.Header)
 			if err == nil && fp != nil {
 				// metadata 透传开启时跳过 metadata 注入
 				_, mimicMPT, _ := s.settingService.GetGatewayForwardingSettings(ctx)
@@ -4612,6 +4612,14 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				return nil, err
 			}
 		}
+	}
+
+	if profile, exists, err := GetClaudeFingerprintProfile(account); err == nil && exists {
+		if err := replaceBody(RewriteClaudeFingerprintRequestBody(body, profile)); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		logger.LegacyPrintf("service.gateway", "Warning: failed to load Claude fingerprint profile for account %d: %v", account.ID, err)
 	}
 
 	// 强制执行 cache_control 块数量限制（最多 4 个）
@@ -5420,6 +5428,16 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	}, nil
 }
 
+func (s *GatewayService) forwardWindsurfAPIKeyPassthrough(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	token string,
+) (*ForwardResult, error) {
+	return s.forwardAnthropicAPIKeyPassthrough(ctx, c, account, body, token, token, false, time.Now())
+}
+
 func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	ctx context.Context,
 	c *gin.Context,
@@ -5447,6 +5465,13 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	if sanitized, changed := sanitizeAnthropicBodyForBetaTokens(body, clientBeta); changed {
 		body = sanitized
 	}
+	var profileFingerprint *Fingerprint
+	if profile, exists, err := GetClaudeFingerprintProfile(account); err == nil && exists {
+		body = RewriteClaudeFingerprintRequestBody(body, profile)
+		profileFingerprint = profile.ToFingerprint()
+	} else if err != nil {
+		logger.LegacyPrintf("service.gateway", "Warning: failed to load Claude fingerprint profile for passthrough account %d: %v", account.ID, err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -5465,6 +5490,9 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 			}
 		}
 	}
+	if profileFingerprint != nil {
+		s.identityService.ApplyFingerprint(req, profileFingerprint)
+	}
 
 	// 覆盖入站鉴权残留，并注入上游认证
 	req.Header.Del("authorization")
@@ -5481,6 +5509,17 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	}
 
 	return req, body, nil
+}
+
+func (s *GatewayService) buildUpstreamRequestWindsurfAPIKeyPassthrough(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	token string,
+) (*http.Request, error) {
+	req, _, err := s.buildUpstreamRequestAnthropicAPIKeyPassthrough(ctx, c, account, body, token)
+	return req, err
 }
 
 func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
@@ -6248,6 +6287,9 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		req, err := s.buildUpstreamRequestAnthropicVertex(ctx, c, account, body, token, modelID, reqStream)
 		return req, body, err
 	}
+	if account.Platform == PlatformWindsurf && account.Type == AccountTypeAPIKey {
+		return s.buildUpstreamRequestAnthropicAPIKeyPassthrough(ctx, c, account, body, token)
+	}
 
 	// 确定目标URL
 	targetURL := claudeAPIURL
@@ -6283,13 +6325,13 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	if s.settingService != nil {
 		enableFP, enableMPT, enableCCH = s.settingService.GetGatewayForwardingSettings(ctx)
 	}
-	if account.IsOAuth() && s.identityService != nil {
-		// 1. 获取或创建指纹（包含随机生成的ClientID）
-		fp, err := s.identityService.GetOrCreateFingerprint(ctx, account.ID, clientHeaders)
+	if account.IsOAuth() {
+		// 1. 获取账号固定指纹；没有持久化 profile 时回落到原有缓存指纹。
+		fp, err := s.resolveClaudeRequestFingerprint(ctx, account, clientHeaders)
 		if err != nil {
 			logger.LegacyPrintf("service.gateway", "Warning: failed to get fingerprint for account %d: %v", account.ID, err)
 			// 失败时降级为透传原始headers
-		} else {
+		} else if fp != nil {
 			if enableFP {
 				fingerprint = fp
 			}
@@ -6297,7 +6339,7 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 			// 2. 重写metadata.user_id（需要指纹中的ClientID和账号的account_uuid）
 			// 如果启用了会话ID伪装，会在重写后替换 session 部分为固定值
 			// 当 metadata 透传开启时跳过重写
-			if !enableMPT {
+			if account.IsOAuth() && !enableMPT && s.identityService != nil {
 				accountUUID := account.GetExtraString("account_uuid")
 				if accountUUID != "" && fp.ClientID != "" {
 					if newBody, err := s.identityService.RewriteUserIDWithMasking(ctx, body, account, accountUUID, fp.ClientID, fp.UserAgent); err == nil && len(newBody) > 0 {
@@ -7032,6 +7074,32 @@ func applyClaudeCodeMimicHeaders(req *http.Request, isStream bool) {
 	if getHeaderRaw(req.Header, "x-client-request-id") == "" {
 		setHeaderRaw(req.Header, "x-client-request-id", uuid.NewString())
 	}
+}
+
+func (s *GatewayService) resolveClaudeRequestFingerprint(ctx context.Context, account *Account, headers http.Header) (*Fingerprint, error) {
+	if !SupportsClaudeFingerprint(account) {
+		return nil, nil
+	}
+	if profile, exists, err := GetClaudeFingerprintProfile(account); err != nil {
+		return nil, err
+	} else if exists {
+		return profile.ToFingerprint(), nil
+	}
+	if s == nil || s.identityService == nil || account == nil {
+		return nil, nil
+	}
+	return s.identityService.GetOrCreateFingerprint(ctx, account.ID, headers)
+}
+
+func shouldUseClaudeRequestFingerprint(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if account.IsAnthropicOAuthOrSetupToken() {
+		return true
+	}
+	_, exists, err := GetClaudeFingerprintProfile(account)
+	return err == nil && exists
 }
 
 func truncateForLog(b []byte, maxBytes int) string {
@@ -9773,11 +9841,11 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		ctEnableFP, ctEnableMPT, ctEnableCCH = s.settingService.GetGatewayForwardingSettings(ctx)
 	}
 	var ctFingerprint *Fingerprint
-	if account.IsOAuth() && s.identityService != nil {
-		fp, err := s.identityService.GetOrCreateFingerprint(ctx, account.ID, clientHeaders)
-		if err == nil {
+	if shouldUseClaudeRequestFingerprint(account) {
+		fp, err := s.resolveClaudeRequestFingerprint(ctx, account, clientHeaders)
+		if err == nil && fp != nil {
 			ctFingerprint = fp
-			if !ctEnableMPT {
+			if account.IsOAuth() && !ctEnableMPT && s.identityService != nil {
 				accountUUID := account.GetExtraString("account_uuid")
 				if accountUUID != "" && fp.ClientID != "" {
 					if newBody, err := s.identityService.RewriteUserIDWithMasking(ctx, body, account, accountUUID, fp.ClientID, fp.UserAgent); err == nil && len(newBody) > 0 {
@@ -9803,6 +9871,12 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	// 能力维度 body sanitize：与最终 anthropic-beta header 对称
 	if sanitized, changed := sanitizeAnthropicBodyForBetaTokens(body, finalBetaHeader); changed {
 		body = sanitized
+	}
+
+	if profile, exists, err := GetClaudeFingerprintProfile(account); err == nil && exists {
+		body = RewriteClaudeFingerprintRequestBody(body, profile)
+	} else if err != nil {
+		logger.LegacyPrintf("service.gateway", "Warning: failed to load Claude fingerprint profile for count_tokens account %d: %v", account.ID, err)
 	}
 
 	if ctEnableCCH {

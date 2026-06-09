@@ -22,6 +22,7 @@ const (
 	PlatformOpenAI      = "openai"
 	PlatformGemini      = "gemini"
 	PlatformAntigravity = "antigravity"
+	PlatformWindsurf    = "windsurf"
 )
 
 // Account type constants
@@ -115,6 +116,29 @@ var DefaultAntigravityModelMapping = map[string]string{
 	// 其他官方模型
 	"gpt-oss-120b-medium":    "gpt-oss-120b-medium",
 	"tab_flash_lite_preview": "tab_flash_lite_preview",
+}
+
+// DefaultWindsurfModelMapping is the default model whitelist/mapping for the
+// Windsurf platform. Values are upstream model IDs understood by WindsurfAPI.
+var DefaultWindsurfModelMapping = map[string]string{
+	"claude-sonnet-4-6":          "claude-sonnet-4.6",
+	"claude-sonnet-4-6-thinking": "claude-sonnet-4.6-thinking",
+	"claude-opus-4-6":            "claude-opus-4.6",
+	"claude-opus-4-6-thinking":   "claude-opus-4.6-thinking",
+	"claude-opus-4-7":            "claude-opus-4-7-medium",
+	"claude-opus-4-7-thinking":   "claude-opus-4-7-medium-thinking",
+	"gpt-5.4":                    "gpt-5.4-medium",
+	"gpt-5.4-high":               "gpt-5.4-high",
+	"gpt-5.5":                    "gpt-5.5",
+	"gpt-5.5-high":               "gpt-5.5-high",
+	"gemini-2.5-pro":             "gemini-2.5-pro",
+	"gemini-2.5-flash":           "gemini-2.5-flash",
+	"gemini-3.1-pro-high":        "gemini-3.1-pro-high",
+	"gemini-3.1-pro-low":         "gemini-3.1-pro-low",
+	"swe-1.5":                    "swe-1.5",
+	"swe-1.5-fast":               "swe-1.5-fast",
+	"swe-1.6":                    "swe-1.6",
+	"swe-1.6-fast":               "swe-1.6-fast",
 }
 
 // DefaultBedrockModelMapping 是 AWS Bedrock 平台的默认模型映射

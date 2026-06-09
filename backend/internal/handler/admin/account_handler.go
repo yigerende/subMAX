@@ -166,6 +166,17 @@ type CheckMixedChannelRequest struct {
 	AccountID *int64  `json:"account_id"`
 }
 
+type GenerateClaudeFingerprintRequest struct {
+	Regenerate bool     `json:"regenerate"`
+	Platforms  []string `json:"platforms"`
+}
+
+type BatchGenerateClaudeFingerprintsRequest struct {
+	AccountIDs []int64  `json:"account_ids"`
+	Regenerate bool     `json:"regenerate"`
+	Platforms  []string `json:"platforms"`
+}
+
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
 	*dto.Account
@@ -508,6 +519,192 @@ func (h *AccountHandler) CheckMixedChannel(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"has_risk": false})
+}
+
+// GetClaudeFingerprint handles getting an account-level Claude fingerprint profile.
+// GET /api/v1/admin/accounts/:id/fingerprint
+func (h *AccountHandler) GetClaudeFingerprint(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !service.SupportsClaudeFingerprint(account) {
+		response.BadRequest(c, "Claude fingerprint is only supported for Anthropic Claude accounts")
+		return
+	}
+	profile, exists, err := service.GetClaudeFingerprintProfile(account)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{
+		"exists":  exists,
+		"profile": profile,
+	})
+}
+
+// GenerateClaudeFingerprint creates or refreshes an account-level Claude fingerprint profile.
+// POST /api/v1/admin/accounts/:id/fingerprint/generate
+func (h *AccountHandler) GenerateClaudeFingerprint(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	var req GenerateClaudeFingerprintRequest
+	_ = c.ShouldBindJSON(&req)
+
+	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !service.SupportsClaudeFingerprint(account) {
+		response.BadRequest(c, "Claude fingerprint is only supported for Anthropic Claude accounts")
+		return
+	}
+	if profile, exists, err := service.GetClaudeFingerprintProfile(account); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	} else if exists && !req.Regenerate {
+		response.Success(c, gin.H{"created": false, "profile": profile})
+		return
+	}
+
+	profile, err := service.GenerateClaudeFingerprintProfile(account, req.Platforms...)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to generate Claude fingerprint")
+		return
+	}
+	if err := h.adminService.UpdateAccountExtra(c.Request.Context(), account.ID, map[string]any{
+		service.ClaudeFingerprintProfileExtraKey: profile,
+	}); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"created": true, "profile": profile})
+}
+
+// UpdateClaudeFingerprint saves a manually edited Claude fingerprint profile.
+// PATCH /api/v1/admin/accounts/:id/fingerprint
+func (h *AccountHandler) UpdateClaudeFingerprint(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !service.SupportsClaudeFingerprint(account) {
+		response.BadRequest(c, "Claude fingerprint is only supported for Anthropic Claude accounts")
+		return
+	}
+
+	var profile service.ClaudeFingerprintProfile
+	if err := c.ShouldBindJSON(&profile); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if existing, exists, _ := service.GetClaudeFingerprintProfile(account); exists && profile.CreatedAt.IsZero() {
+		profile.CreatedAt = existing.CreatedAt
+	}
+	profile.UpdatedAt = time.Now().UTC()
+	if err := service.ValidateClaudeFingerprintProfile(&profile); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if err := h.adminService.UpdateAccountExtra(c.Request.Context(), account.ID, map[string]any{
+		service.ClaudeFingerprintProfileExtraKey: &profile,
+	}); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"profile": &profile})
+}
+
+// BatchGenerateClaudeFingerprints generates missing Claude fingerprint profiles for selected accounts.
+// POST /api/v1/admin/accounts/fingerprints/batch-generate
+func (h *AccountHandler) BatchGenerateClaudeFingerprints(c *gin.Context) {
+	var req BatchGenerateClaudeFingerprintsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if len(req.AccountIDs) == 0 {
+		response.BadRequest(c, "account_ids is required")
+		return
+	}
+
+	accounts, err := h.adminService.GetAccountsByIDs(c.Request.Context(), req.AccountIDs)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	found := make(map[int64]*service.Account, len(accounts))
+	for _, account := range accounts {
+		if account != nil {
+			found[account.ID] = account
+		}
+	}
+
+	success, failed, skipped := 0, 0, 0
+	results := make([]gin.H, 0, len(req.AccountIDs))
+	for _, accountID := range req.AccountIDs {
+		account := found[accountID]
+		if account == nil {
+			failed++
+			results = append(results, gin.H{"account_id": accountID, "success": false, "error": "account not found"})
+			continue
+		}
+		if !service.SupportsClaudeFingerprint(account) {
+			skipped++
+			results = append(results, gin.H{"account_id": accountID, "success": true, "skipped": true, "reason": "not_anthropic_claude"})
+			continue
+		}
+		if _, exists, err := service.GetClaudeFingerprintProfile(account); err != nil {
+			failed++
+			results = append(results, gin.H{"account_id": accountID, "success": false, "error": err.Error()})
+			continue
+		} else if exists && !req.Regenerate {
+			skipped++
+			results = append(results, gin.H{"account_id": accountID, "success": true, "skipped": true, "reason": "exists"})
+			continue
+		}
+
+		profile, err := service.GenerateClaudeFingerprintProfile(account, req.Platforms...)
+		if err != nil {
+			failed++
+			results = append(results, gin.H{"account_id": accountID, "success": false, "error": err.Error()})
+			continue
+		}
+		if err := h.adminService.UpdateAccountExtra(c.Request.Context(), account.ID, map[string]any{
+			service.ClaudeFingerprintProfileExtraKey: profile,
+		}); err != nil {
+			failed++
+			results = append(results, gin.H{"account_id": accountID, "success": false, "error": err.Error()})
+			continue
+		}
+		success++
+		results = append(results, gin.H{"account_id": accountID, "success": true, "skipped": false})
+	}
+
+	response.Success(c, gin.H{
+		"total":   len(req.AccountIDs),
+		"success": success,
+		"failed":  failed,
+		"skipped": skipped,
+		"results": results,
+	})
 }
 
 // Create handles creating a new account
